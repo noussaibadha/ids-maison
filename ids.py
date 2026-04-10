@@ -2,21 +2,20 @@ import time
 from collections import defaultdict
 from datetime import datetime
 from scapy.all import sniff, IP, TCP
+from alertes import alerter, envoyer_dashboard
 
-# Seuils de détection
-SEUIL_BRUTE_FORCE = 10  # connexions en moins de
-FENETRE_BRUTE_FORCE = 5  # secondes
-SEUIL_PORT_SCAN = 15     # ports différents en moins de
-FENETRE_PORT_SCAN = 10   # secondes
+SEUIL_BRUTE_FORCE = 10
+FENETRE_BRUTE_FORCE = 5
+SEUIL_PORT_SCAN = 15
+FENETRE_PORT_SCAN = 10
 
-# Stockage des connexions
-connexions = defaultdict(list)   # ip -> [timestamps]
-ports_scanes = defaultdict(set)  # ip -> {ports}
+connexions = defaultdict(list)
+ports_scanes = defaultdict(set)
 alertes = []
 
 def log_alerte(type_alerte, ip, detail):
     timestamp = datetime.now().strftime("%H:%M:%S")
-    msg = f"[{timestamp}] ⚠️  {type_alerte} détecté depuis {ip} — {detail}"
+    msg = f"[{timestamp}] ALERTE {type_alerte} depuis {ip} - {detail}"
     print(msg)
     alertes.append({
         "timestamp": timestamp,
@@ -24,6 +23,7 @@ def log_alerte(type_alerte, ip, detail):
         "ip": ip,
         "detail": detail
     })
+    alerter(f"ALERTE {type_alerte}\nIP : {ip}\nDetail : {detail}\nHeure : {timestamp}")
 
 def analyser_paquet(paquet):
     if not paquet.haslayer(IP) or not paquet.haslayer(TCP):
@@ -34,42 +34,43 @@ def analyser_paquet(paquet):
     flags = paquet[TCP].flags
     now = time.time()
 
-    # Détection brute force : beaucoup de SYN depuis la même IP
-    if flags == "S":  # SYN flag
+    if flags == "S":
         connexions[ip_source].append(now)
-        # Garder seulement les connexions dans la fenêtre de temps
         connexions[ip_source] = [
             t for t in connexions[ip_source]
             if now - t < FENETRE_BRUTE_FORCE
         ]
 
         if len(connexions[ip_source]) >= SEUIL_BRUTE_FORCE:
-            log_alerte(
-                "BRUTE FORCE",
-                ip_source,
-                f"{len(connexions[ip_source])} connexions en {FENETRE_BRUTE_FORCE}s"
+            detail = f"{len(connexions[ip_source])} connexions en {FENETRE_BRUTE_FORCE}s"
+            log_alerte("BRUTE FORCE", ip_source, detail)
+            envoyer_dashboard(
+                ip_source, "BRUTE_FORCE",
+                len(connexions[ip_source]),
+                len(ports_scanes.get(ip_source, set()))
             )
-            connexions[ip_source] = []  # reset pour éviter le spam
+            connexions[ip_source] = []
 
-    # Détection port scan : beaucoup de ports différents depuis la même IP
     ports_scanes[ip_source].add(port_dest)
 
     if len(ports_scanes[ip_source]) >= SEUIL_PORT_SCAN:
-        log_alerte(
-            "PORT SCAN",
-            ip_source,
-            f"{len(ports_scanes[ip_source])} ports scannés"
+        detail = f"{len(ports_scanes[ip_source])} ports scannes"
+        log_alerte("PORT SCAN", ip_source, detail)
+        envoyer_dashboard(
+            ip_source, "PORT_SCAN",
+            len(connexions.get(ip_source, [])),
+            len(ports_scanes[ip_source])
         )
-        ports_scanes[ip_source] = set()  # reset
+        ports_scanes[ip_source] = set()
 
 def afficher_stats():
-    print(f"\n--- Stats IDS ---")
-    print(f"Alertes déclenchées : {len(alertes)}")
-    for a in alertes[-5:]:  # dernières 5 alertes
-        print(f"  [{a['timestamp']}] {a['type']} — {a['ip']} — {a['detail']}")
+    print(f"\n--- Stats IDS ----")
+    print(f"Alertes declenchees : {len(alertes)}")
+    for a in alertes[-5:]:
+        print(f"  [{a['timestamp']}] {a['type']} - {a['ip']} - {a['detail']}")
 
 def lancer_ids(interface=None, duree=60):
-    print(f"\n[*] IDS démarré — surveillance pendant {duree} secondes")
+    print(f"\n[*] IDS demarre - surveillance pendant {duree} secondes")
     print(f"[*] Seuil brute force : {SEUIL_BRUTE_FORCE} connexions / {FENETRE_BRUTE_FORCE}s")
     print(f"[*] Seuil port scan   : {SEUIL_PORT_SCAN} ports / {FENETRE_PORT_SCAN}s")
     print("[*] En attente de trafic...\n")
@@ -82,7 +83,7 @@ def lancer_ids(interface=None, duree=60):
             store=False
         )
     except PermissionError:
-        print("[-] Permission refusée — relance avec sudo : sudo python3 ids.py")
+        print("[-] Permission refusee - relance avec sudo : sudo python3 ids.py")
     except Exception as e:
         print(f"[-] Erreur : {e}")
 
